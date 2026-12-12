@@ -5,7 +5,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using MelonLoader;
 using Il2CppCinemachine;
-[assembly: MelonInfo(typeof(AILimitCamera.Photo), "AI LIMIT Camera", "0.3.1", "Sylva-06")]
+[assembly: MelonInfo(typeof(AILimitCamera.Photo), "AI LIMIT Camera", "0.3.5", "Sylva-06")]
 [assembly: MelonGame("SenseGames","AILIMIT")]
 namespace AILimitCamera;
 public sealed class Photo : MelonMod {
@@ -16,9 +16,10 @@ public sealed class Photo : MelonMod {
     readonly Standalone local=new();
     Camera cam;
     CinemachineBrain brain;
-    Transform lens;
-    Vector3 origin,pos,velocity;
-    Quaternion original;
+    Vector3 pos,velocity,gamePosition;
+    Quaternion gameRotation;
+    float gameFov;
+    bool applied;
     float yaw,pitch,bank,fov,baseFov;
     int rotation;
     Il2Cpp.CameraManager manager;
@@ -49,9 +50,13 @@ public sealed class Photo : MelonMod {
         view=map.CreateViewAccessor();
         packet=new Packet{Magic=0x41494c43,Version=1,TimeScale=1};
         view.Write(0,ref packet);
+        LoggerInstance.Msg("Camera ready (LateUpdate)");
     }
     public override void OnDeinitializeMelon(){
-        try{Restore();}finally{view?.Dispose();map?.Dispose();gate?.Dispose();}
+        try{Restore();}finally{
+            view?.Dispose();map?.Dispose();gate?.Dispose();
+            view=null;map=null;gate=null;
+        }
     }
     bool Enter(){
         try{return gate.WaitOne(0);}catch(AbandonedMutexException){return true;}
@@ -60,6 +65,7 @@ public sealed class Photo : MelonMod {
         if(view==null||!Enter())return;
         bool publish=false;
         try{
+            RestoreRender();
             if(view.ReadUInt32(8)==0){
                 uint keys=local.Read(ref packet,cam&&!locked);
                 if((keys&1)!=0||cam||!ReferenceEquals(cam,null))Step(keys);
@@ -107,13 +113,25 @@ public sealed class Photo : MelonMod {
             Math.Abs(p.TurnX)<=1&&Math.Abs(p.TurnY)<=1&&Math.Abs(p.TurnZ)<=1&&
             Math.Abs(p.Zoom)<=1&&Math.Abs(p.MouseX)<=1000000&&Math.Abs(p.MouseY)<=1000000&&Math.Abs(p.Wheel)<=1000000;
     }
+    // Keep the photo transform out of the next gameplay and physics updates.
+    void RestoreRender(){
+        if(!applied)return;
+        applied=false;
+        if(!cam)return;
+        cam.transform.SetPositionAndRotation(gamePosition,gameRotation);
+        cam.fieldOfView=gameFov;
+    }
+    public override void OnUpdate(){RestoreRender();}
+    public override void OnFixedUpdate(){RestoreRender();}
     void ReleaseLens(){
-        try{if(cam&&lens){lens.SetPositionAndRotation(manager&&player&&manager._Owner==player?Target()+offset:origin,original);cam.fieldOfView=baseFov;}}
-        finally{if(brain)brain.enabled=true;}
-        manager=null;player=null;brain=null;cam=null;lens=null;velocity=Vector3.zero;
+        try{RestoreRender();}
+        finally{
+            if(brain)brain.enabled=true;
+            brain=null;manager=null;player=null;cam=null;velocity=Vector3.zero;
+        }
     }
     void Restore(){
-        rotation=0;locked=hidden=paused=slow=false;
+        bank=rotation=0;locked=hidden=paused=slow=false;
         try{ReleaseLens();}finally{try{ApplyTime();}finally{ShowUI();}}
     }
     void ShowUI(){
@@ -142,16 +160,15 @@ public sealed class Photo : MelonMod {
     void Capture(){
         manager=Il2Cpp.CameraManager.Instance;
         if(!manager||!manager._Owner||!manager._RealCameraScript||!manager._RealCameraScript.isActiveAndEnabled){
-            packet.Error=1;return;
+            LoggerInstance.Warning("Toggle received: no active player camera");packet.Error=1;return;
         }
         player=manager._Owner;
         cam=manager._RealCameraScript;
-        lens=cam.transform;
-        origin=lens.position;original=lens.rotation;
+        var origin=cam.transform.position;
         baseFov=cam.fieldOfView;
         offset=origin-Target();
         if(offset.sqrMagnitude<.25f||offset.sqrMagnitude>144f)
-            offset=original*new Vector3(0,0,-4);
+            offset=cam.transform.rotation*new Vector3(0,0,-4);
         Recenter();
         var b=cam.GetComponent<CinemachineBrain>();
         if(b&&b.enabled){brain=b;b.enabled=false;}
@@ -161,7 +178,7 @@ public sealed class Photo : MelonMod {
             Restore();return;
         }
         if((cmd&1)!=0){
-            if(cam){Restore();return;}
+            if(cam){Restore();LoggerInstance.Msg("Camera OFF");return;}
             Capture();
         }
         if(!cam)return;
@@ -194,9 +211,13 @@ public sealed class Photo : MelonMod {
             velocity=Vector3.Lerp(velocity,Vector3.ClampMagnitude(dir,1)*speed,t);
             pos+=velocity*dt;
         }else velocity=Vector3.zero;
+        var lens=cam.transform;
+        gamePosition=lens.position;gameRotation=lens.rotation;gameFov=cam.fieldOfView;
+        applied=true;
         lens.SetPositionAndRotation(pos,q);
         packet.RenderFov=rotation!=0&&packet.KeepFraming!=0?
             2*Mathf.Rad2Deg*Mathf.Atan(Mathf.Tan(.5f*fov*Mathf.Deg2Rad)/Mathf.Max(.25f,cam.aspect)):fov;
         cam.fieldOfView=packet.RenderFov;
+        if((cmd&1)!=0)LoggerInstance.Msg("Camera ON: pose applied");
     }
 }
